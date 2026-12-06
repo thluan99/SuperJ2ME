@@ -1,0 +1,12 @@
+[package]
+name = "superj2me"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+superj2me-classfile = { path = "../classfile" }
+superj2me-vm = { path = "../vm" }
+superj2me-cldc = { path = "../cldc" }
+superj2me-midp = { path = "../midp" }
+eframe = "0.31"
+rfd = "0.15"

@@ -1,0 +1,11 @@
+[package]
+name = "superj2me-midp"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+superj2me-classfile = { path = "../classfile" }
+superj2me-vm = { path = "../vm" }
+superj2me-cldc = { path = "../cldc" }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif"] }
+rodio = { version = "0.20", default-features = false, features = ["wav"] }

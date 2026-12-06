@@ -1,0 +1,11 @@
+/target
+**/*.rs.bk
+*.pdb
+.vscode/
+.idea/
+*.jar
+!test-jars/*.jar
+rms_data/
+rms_data_test/
+superj2me.cfg
+*.rms

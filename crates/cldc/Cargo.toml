@@ -1,0 +1,8 @@
+[package]
+name = "superj2me-cldc"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+superj2me-classfile = { path = "../classfile" }
+superj2me-vm = { path = "../vm" }
