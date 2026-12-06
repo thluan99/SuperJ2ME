@@ -22,9 +22,10 @@ Designed for smooth 2D offline & online Java mobile games on Windows Desktop, fe
   - **Interactive `TextBox` & `CommandListener`**: Native modal text/password input dialog with `Enter`/`Esc` support.
 - **Modern Desktop Frontend (`superj2me`)**:
   - **Multi-Tab**: Run multiple `.jar` instances side-by-side, each in its own isolated background worker thread (`VmWorker`) so the UI never freezes on startup or network I/O.
-  - **PC-First Controls**: Default **PC (QWERTY)** mode sends keyboard characters directly, with a one-click toggle to **Nokia (WASD)** mode and an optional virtual Nokia keypad.
+  - **Custom J2ME Keymap (`Keymap`)**: Fixed-slot key binder for all 20 standard J2ME hardware buttons (D-Pad, Fire/OK, Soft Left/Right, Clear, `0–9`, `*`, `#`). Only explicitly bound keys are forwarded to the VM (`F1` / `F2` default to Soft Left / Soft Right), plus an optional virtual Nokia keypad.
+  - **On-Screen Touch Map (`Touch Map`)**: Click anywhere on the game screen to place touch points and bind PC keys directly to simulated touch coordinates (`pointerPressed` / `pointerReleased`), with drag-to-reposition, right-click to delete, toggleable on-screen overlay, and LIFO held-key restoration.
   - **Full Mouse Touch**: `pointerPressed`, `pointerDragged`, and `pointerReleased` mapped directly to the game canvas.
-  - **Quality-of-Life**: Resolution presets (`128×160` to `360×640`), `1x / 2x / 3x` speed control, drag-and-drop `.jar` loading, recent games list, persistent `superj2me.cfg`, debug inspector, and **English / Vietnamese** UI (`EN` / `VI`).
+  - **Quality-of-Life**: Resolution presets (`128×160` up to `640×360`), custom `W × H` resolution, one-click rotate (`⟳`), `1x / 2x / 3x` speed control, drag-and-drop `.jar` loading, recent games list, persistent `superj2me.cfg`, debug inspector, and **English / Vietnamese** UI (`EN` / `VI`).
 
 ---
 
@@ -66,17 +67,15 @@ Open `superj2me.exe` directly and drag-and-drop a `.jar` file into the window, o
 
 ---
 
-## Controls (Default `PC (QWERTY)` Mode)
+## Controls
 
-| Key | Action |
+| Input | Action |
 | :--- | :--- |
-| **Arrow Keys** | D-Pad (Up / Down / Left / Right) |
-| **Enter** | OK / Fire |
-| **F1 / F2** | Left / Right Softkey |
-| **Esc** | Back / Right Softkey |
-| **Backspace** | Clear / Delete |
-| **A–Z, 0–9, Space** | Direct character input to the game |
-| **Mouse Click & Drag** | Touch screen (`pointerPressed` / `pointerDragged` / `pointerReleased`) |
+| **F1 / F2** | Soft Left / Soft Right (default in `Keymap`, customizable) |
+| **Keymap** | Bind any PC key to any J2ME hardware button (D-Pad, OK, Clear, `0–9`, `*`, `#`); unbound keys are ignored |
+| **Touch Map** | Click on the game screen in edit mode to place a touch point, then press a PC key to simulate touch at that position (drag to move, right-click to delete) |
+| **Mouse Click & Drag** | Direct touch screen (`pointerPressed` / `pointerDragged` / `pointerReleased`) |
+| **Virtual Keypad** | Optional on-screen Nokia keypad toggleable from the toolbar |
 
 ---
 
