@@ -111,7 +111,16 @@ fn java_key_equals(vm: &Vm, a: ObjectId, b: ObjectId) -> bool {
     match (vm.heap.get(a), vm.heap.get(b)) {
         (Ok(HeapObject::StringObj(sa)), Ok(HeapObject::StringObj(sb))) => sa == sb,
         (Ok(HeapObject::Instance(ia)), Ok(HeapObject::Instance(ib)))
-            if ia.class_name == "java/lang/Integer" && ib.class_name == "java/lang/Integer" =>
+            if ia.class_name == ib.class_name
+                && matches!(
+                    ia.class_name.as_str(),
+                    "java/lang/Integer"
+                        | "java/lang/Short"
+                        | "java/lang/Byte"
+                        | "java/lang/Long"
+                        | "java/lang/Character"
+                        | "java/lang/Boolean"
+                ) =>
         {
             ia.fields.get("value") == ib.fields.get("value")
         }

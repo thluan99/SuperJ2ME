@@ -1,19 +1,75 @@
 use std::any::Any;
+use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::sync::{Arc, Mutex};
+use std::thread;
 use superj2me_classfile::constant_pool::decode_mutf8;
 use superj2me_vm::Vm;
 use superj2me_vm::error::{VmError, VmResult};
 use superj2me_vm::heap::{ArrayData, NativePayload};
 use superj2me_vm::value::{ObjectId, Value};
 
-/// Native backing buffer for `ByteArrayInputStream`, `DataInputStream`, JAR resource streams, and TCP sockets.
+#[derive(Default)]
+pub struct SocketReadBuffer {
+    pub buf: VecDeque<u8>,
+    pub closed: bool,
+}
+
+#[derive(Clone)]
+pub struct AsyncSocket {
+    pub writer: Arc<Mutex<TcpStream>>,
+    pub reader: Arc<Mutex<SocketReadBuffer>>,
+}
+
+impl AsyncSocket {
+    pub fn from_stream(stream: TcpStream) -> std::io::Result<Self> {
+        let mut reader_stream = stream.try_clone()?;
+        let _ = reader_stream.set_read_timeout(None);
+        let reader = Arc::new(Mutex::new(SocketReadBuffer::default()));
+        let reader_bg = Arc::clone(&reader);
+
+        thread::spawn(move || {
+            let mut tmp = [0u8; 4096];
+            loop {
+                match reader_stream.read(&mut tmp) {
+                    Ok(0) | Err(_) => {
+                        if let Ok(mut rb) = reader_bg.lock() {
+                            rb.closed = true;
+                        }
+                        break;
+                    }
+                    Ok(n) => {
+                        if let Ok(mut rb) = reader_bg.lock() {
+                            rb.buf.extend(&tmp[..n]);
+                        }
+                    }
+                }
+            }
+        });
+
+        Ok(Self {
+            writer: Arc::new(Mutex::new(stream)),
+            reader,
+        })
+    }
+
+    pub fn close(&self) {
+        if let Ok(s) = self.writer.lock() {
+            let _ = s.shutdown(std::net::Shutdown::Both);
+        }
+        if let Ok(mut rb) = self.reader.lock() {
+            rb.closed = true;
+        }
+    }
+}
+
+/// Native backing buffer for `ByteArrayInputStream`, `DataInputStream`, JAR resource streams, and async TCP sockets.
 pub struct InputStreamPayload {
     pub data: Vec<u8>,
     pub pos: usize,
     pub mark: usize,
-    pub socket: Option<Arc<Mutex<TcpStream>>>,
+    pub socket: Option<Arc<Mutex<SocketReadBuffer>>>,
 }
 
 impl InputStreamPayload {
@@ -26,47 +82,60 @@ impl InputStreamPayload {
         }
     }
 
-    pub fn from_socket(stream: Arc<Mutex<TcpStream>>) -> Self {
+    pub fn from_socket(reader: Arc<Mutex<SocketReadBuffer>>) -> Self {
         Self {
             data: Vec::new(),
             pos: 0,
             mark: 0,
-            socket: Some(stream),
+            socket: Some(reader),
         }
     }
 
     pub fn remaining(&self) -> usize {
+        if let Some(sock) = &self.socket {
+            return sock.lock().map(|rb| rb.buf.len()).unwrap_or(0);
+        }
         self.data.len().saturating_sub(self.pos)
     }
 
-    pub fn read_u8(&mut self) -> Option<u8> {
+    pub fn read_u8(&mut self) -> VmResult<Option<u8>> {
         if let Some(sock) = &self.socket {
-            let mut buf = [0u8; 1];
-            if let Ok(mut s) = sock.lock() {
-                if s.read_exact(&mut buf).is_ok() {
-                    return Some(buf[0]);
-                }
+            let mut rb = sock
+                .lock()
+                .map_err(|_| VmError::Internal("IOException: socket lock poisoned".into()))?;
+            if let Some(b) = rb.buf.pop_front() {
+                return Ok(Some(b));
             }
-            return None;
+            if rb.closed {
+                return Ok(None);
+            }
+            return Err(VmError::YieldIo);
         }
         if self.pos < self.data.len() {
             let b = self.data[self.pos];
             self.pos += 1;
-            Some(b)
+            Ok(Some(b))
         } else {
-            None
+            Ok(None)
         }
     }
 
     pub fn read_exact(&mut self, n: usize) -> VmResult<Vec<u8>> {
         if let Some(sock) = &self.socket {
-            let mut buf = vec![0u8; n];
-            if let Ok(mut s) = sock.lock() {
-                s.read_exact(&mut buf)
-                    .map_err(|e| VmError::Internal(format!("IOException: socket read: {e}")))?;
-                return Ok(buf);
+            let mut rb = sock
+                .lock()
+                .map_err(|_| VmError::Internal("IOException: socket lock poisoned".into()))?;
+            if rb.buf.len() >= n {
+                let mut out = Vec::with_capacity(n);
+                for _ in 0..n {
+                    out.push(rb.buf.pop_front().unwrap());
+                }
+                return Ok(out);
             }
-            return Err(VmError::Internal("IOException: socket closed".into()));
+            if rb.closed {
+                return Err(VmError::Internal("EOFException".into()));
+            }
+            return Err(VmError::YieldIo);
         }
         if self.pos + n > self.data.len() {
             return Err(VmError::Internal("EOFException".into()));
@@ -74,6 +143,39 @@ impl InputStreamPayload {
         let slice = self.data[self.pos..self.pos + n].to_vec();
         self.pos += n;
         Ok(slice)
+    }
+
+    /// Atomic `DataInputStream.readUTF()` that yields without consuming the 2-byte header until the full payload arrives.
+    pub fn read_utf_atomic(&mut self) -> VmResult<String> {
+        if let Some(sock) = &self.socket {
+            let mut rb = sock
+                .lock()
+                .map_err(|_| VmError::Internal("IOException: socket lock poisoned".into()))?;
+            if rb.buf.len() < 2 {
+                if rb.closed {
+                    return Err(VmError::Internal("EOFException".into()));
+                }
+                return Err(VmError::YieldIo);
+            }
+            let len = u16::from_be_bytes([rb.buf[0], rb.buf[1]]) as usize;
+            if rb.buf.len() < 2 + len {
+                if rb.closed {
+                    return Err(VmError::Internal("EOFException".into()));
+                }
+                return Err(VmError::YieldIo);
+            }
+            rb.buf.pop_front();
+            rb.buf.pop_front();
+            let mut raw = Vec::with_capacity(len);
+            for _ in 0..len {
+                raw.push(rb.buf.pop_front().unwrap());
+            }
+            return Ok(decode_mutf8(&raw)?);
+        }
+        let len_bytes = self.read_exact(2)?;
+        let utf_len = u16::from_be_bytes([len_bytes[0], len_bytes[1]]) as usize;
+        let raw = self.read_exact(utf_len)?;
+        Ok(decode_mutf8(&raw)?)
     }
 }
 
@@ -251,13 +353,11 @@ pub fn register_io(vm: &mut Vm) {
     ] {
         n.register(cls, "read", "()I", |vm, args| {
             let id = resolve_input_stream_id(vm, args[0].as_non_null_ref()?);
-            let b = vm
-                .heap
-                .get_native_mut::<InputStreamPayload>(id)
-                .and_then(|s| s.read_u8())
-                .map(|b| b as i32)
-                .unwrap_or(-1);
-            Ok(Some(Value::Int(b)))
+            let res = match vm.heap.get_native_mut::<InputStreamPayload>(id) {
+                Some(s) => s.read_u8()?.map(|b| b as i32).unwrap_or(-1),
+                None => -1,
+            };
+            Ok(Some(Value::Int(res)))
         });
         n.register(cls, "read", "([B)I", |vm, args| {
             let id = resolve_input_stream_id(vm, args[0].as_non_null_ref()?);
@@ -335,13 +435,11 @@ pub fn register_io(vm: &mut Vm) {
     );
     n.register("java/io/InputStreamReader", "read", "()I", |vm, args| {
         let id = resolve_input_stream_id(vm, args[0].as_non_null_ref()?);
-        let b = vm
-            .heap
-            .get_native_mut::<InputStreamPayload>(id)
-            .and_then(|s| s.read_u8())
-            .map(|b| b as i32)
-            .unwrap_or(-1);
-        Ok(Some(Value::Int(b)))
+        let res = match vm.heap.get_native_mut::<InputStreamPayload>(id) {
+            Some(s) => s.read_u8()?.map(|b| b as i32).unwrap_or(-1),
+            None => -1,
+        };
+        Ok(Some(Value::Int(res)))
     });
     n.register("java/io/InputStreamReader", "close", "()V", |_vm, _| Ok(None));
 
@@ -427,10 +525,11 @@ pub fn register_io(vm: &mut Vm) {
         "()Ljava/lang/String;",
         |vm, args| {
             let id = resolve_input_stream_id(vm, args[0].as_non_null_ref()?);
-            let len_bytes = read_exact_bytes(vm, id, 2)?;
-            let utf_len = u16::from_be_bytes([len_bytes[0], len_bytes[1]]) as usize;
-            let raw = read_exact_bytes(vm, id, utf_len)?;
-            let s = decode_mutf8(&raw)?;
+            let stream = vm
+                .heap
+                .get_native_mut::<InputStreamPayload>(id)
+                .ok_or_else(|| VmError::Internal("invalid InputStream payload".into()))?;
+            let s = stream.read_utf_atomic()?;
             let str_id = vm.heap.alloc_string(s);
             Ok(Some(Value::Ref(Some(str_id))))
         },
@@ -588,13 +687,11 @@ pub fn register_io(vm: &mut Vm) {
     );
     n.register("java/io/InputStreamReader", "read", "()I", |vm, args| {
         let id = resolve_input_stream_id(vm, args[0].as_non_null_ref()?);
-        let b = vm
-            .heap
-            .get_native_mut::<InputStreamPayload>(id)
-            .and_then(|s| s.read_u8())
-            .map(|b| b as i32)
-            .unwrap_or(-1);
-        Ok(Some(Value::Int(b)))
+        let res = match vm.heap.get_native_mut::<InputStreamPayload>(id) {
+            Some(s) => s.read_u8()?.map(|b| b as i32).unwrap_or(-1),
+            None => -1,
+        };
+        Ok(Some(Value::Int(res)))
     });
     n.register("java/io/InputStreamReader", "close", "()V", |_vm, _| Ok(None));
 
@@ -683,19 +780,21 @@ fn read_into_byte_array(
             return Ok(Some(Value::Int(-1)));
         };
         if let Some(sock) = &stream.socket {
-            let mut buf = vec![0u8; len];
-            if let Ok(mut s) = sock.lock() {
-                match s.read(&mut buf) {
-                    Ok(0) => return Ok(Some(Value::Int(-1))),
-                    Ok(n) => {
-                        buf.truncate(n);
-                        buf
-                    }
-                    Err(_) => return Ok(Some(Value::Int(-1))),
+            let mut rb = sock
+                .lock()
+                .map_err(|_| VmError::Internal("IOException: socket lock poisoned".into()))?;
+            if rb.buf.is_empty() {
+                if rb.closed {
+                    return Ok(Some(Value::Int(-1)));
                 }
-            } else {
-                return Ok(Some(Value::Int(-1)));
+                return Err(VmError::YieldIo);
             }
+            let take = len.min(rb.buf.len());
+            let mut out = Vec::with_capacity(take);
+            for _ in 0..take {
+                out.push(rb.buf.pop_front().unwrap());
+            }
+            out
         } else {
             let avail = stream.remaining();
             if avail == 0 {

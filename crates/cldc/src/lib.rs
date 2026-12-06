@@ -121,4 +121,58 @@ mod tests {
         .unwrap();
         assert_eq!(vm.heap.get_string(got).unwrap(), "SuperJ2ME");
     }
+
+    #[test]
+    fn hashtable_boxed_short_keys() {
+        let mut vm = Vm::new();
+        register_cldc(&mut vm);
+
+        let ht = vm.heap.alloc_instance("java/util/Hashtable");
+        vm.natives.get("java/util/Hashtable", "<init>", "()V").unwrap()(
+            &mut vm,
+            &[Value::Ref(Some(ht))],
+        )
+        .unwrap();
+
+        let k1 = vm.heap.alloc_instance("java/lang/Short");
+        vm.natives.get("java/lang/Short", "<init>", "(S)V").unwrap()(
+            &mut vm,
+            &[Value::Ref(Some(k1)), Value::Int(42)],
+        )
+        .unwrap();
+
+        let val = vm.heap.alloc_string("Skill42");
+        vm.natives
+            .get(
+                "java/util/Hashtable",
+                "put",
+                "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
+            )
+            .unwrap()(
+            &mut vm,
+            &[Value::Ref(Some(ht)), Value::Ref(Some(k1)), Value::Ref(Some(val))],
+        )
+        .unwrap();
+
+        let k2 = vm.heap.alloc_instance("java/lang/Short");
+        vm.natives.get("java/lang/Short", "<init>", "(S)V").unwrap()(
+            &mut vm,
+            &[Value::Ref(Some(k2)), Value::Int(42)],
+        )
+        .unwrap();
+
+        let got = vm
+            .natives
+            .get(
+                "java/util/Hashtable",
+                "get",
+                "(Ljava/lang/Object;)Ljava/lang/Object;",
+            )
+            .unwrap()(&mut vm, &[Value::Ref(Some(ht)), Value::Ref(Some(k2))])
+        .unwrap()
+        .unwrap()
+        .as_non_null_ref()
+        .unwrap();
+        assert_eq!(vm.heap.get_string(got).unwrap(), "Skill42");
+    }
 }

@@ -37,6 +37,11 @@ impl Vm {
                 self.throw_exception(exc, op_pc)?;
                 Ok(StepOutcome::Continue)
             }
+            Err(VmError::ClassCastException { .. }) => {
+                let exc = self.heap.alloc_instance("java/lang/ClassCastException");
+                self.throw_exception(exc, op_pc)?;
+                Ok(StepOutcome::Continue)
+            }
             Err(VmError::Internal(msg)) if msg.contains("Exception") => {
                 let exc_cls = if msg.starts_with("IOException") || msg.starts_with("EOFException") {
                     "java/io/IOException"
@@ -580,7 +585,7 @@ impl Vm {
             0xB6 => {
                 let idx = frame.read_u16()?;
                 let (cname, mname, mdesc) = self.member_ref(idx)?;
-                self.invoke_method(&cname, &mname, &mdesc, InvokeKind::Virtual)?;
+                self.invoke_method(&cname, &mname, &mdesc, InvokeKind::Virtual, op_pc)?;
                 if self.current_thread().state != ThreadState::Runnable {
                     return Ok(StepOutcome::Yielded);
                 }
@@ -588,7 +593,7 @@ impl Vm {
             0xB7 => {
                 let idx = frame.read_u16()?;
                 let (cname, mname, mdesc) = self.member_ref(idx)?;
-                self.invoke_method(&cname, &mname, &mdesc, InvokeKind::Special)?;
+                self.invoke_method(&cname, &mname, &mdesc, InvokeKind::Special, op_pc)?;
                 if self.current_thread().state != ThreadState::Runnable {
                     return Ok(StepOutcome::Yielded);
                 }
@@ -596,7 +601,7 @@ impl Vm {
             0xB8 => {
                 let idx = frame.read_u16()?;
                 let (cname, mname, mdesc) = self.member_ref(idx)?;
-                self.invoke_method(&cname, &mname, &mdesc, InvokeKind::Static)?;
+                self.invoke_method(&cname, &mname, &mdesc, InvokeKind::Static, op_pc)?;
                 if self.current_thread().state != ThreadState::Runnable {
                     return Ok(StepOutcome::Yielded);
                 }
@@ -606,7 +611,7 @@ impl Vm {
                 let _count = frame.read_u8()?;
                 let _zero = frame.read_u8()?;
                 let (cname, mname, mdesc) = self.member_ref(idx)?;
-                self.invoke_method(&cname, &mname, &mdesc, InvokeKind::Virtual)?;
+                self.invoke_method(&cname, &mname, &mdesc, InvokeKind::Virtual, op_pc)?;
                 if self.current_thread().state != ThreadState::Runnable {
                     return Ok(StepOutcome::Yielded);
                 }
@@ -915,6 +920,7 @@ impl Vm {
         method_name: &str,
         descriptor: &str,
         kind: InvokeKind,
+        op_pc: usize,
     ) -> VmResult<()> {
         let md = MethodDescriptor::parse(descriptor)?;
         let arg_count = md.params.len() + usize::from(kind != InvokeKind::Static);
@@ -953,21 +959,47 @@ impl Vm {
                     }
                 }
                 if let Some(native_fn) = self.natives.get(&cname, method_name, descriptor) {
-                    let ret = native_fn(self, &args)?;
-                    if let Some(v) = ret {
-                        self.current_frame_mut()?.push(v);
+                    match native_fn(self, &args) {
+                        Ok(ret) => {
+                            if let Some(v) = ret {
+                                self.current_frame_mut()?.push(v);
+                            }
+                            return Ok(());
+                        }
+                        Err(VmError::YieldIo) => {
+                            let f = self.current_frame_mut()?;
+                            for &a in &args {
+                                f.push(a);
+                            }
+                            f.pc = op_pc;
+                            self.sleep_current_thread(5);
+                            return Ok(());
+                        }
+                        Err(e) => return Err(e),
                     }
-                    return Ok(());
                 }
                 cur = cf.super_class.clone();
             } else {
                 // Native-only class (no `.class` file in JAR)
                 if let Some(native_fn) = self.natives.get(&cname, method_name, descriptor) {
-                    let ret = native_fn(self, &args)?;
-                    if let Some(v) = ret {
-                        self.current_frame_mut()?.push(v);
+                    match native_fn(self, &args) {
+                        Ok(ret) => {
+                            if let Some(v) = ret {
+                                self.current_frame_mut()?.push(v);
+                            }
+                            return Ok(());
+                        }
+                        Err(VmError::YieldIo) => {
+                            let f = self.current_frame_mut()?;
+                            for &a in &args {
+                                f.push(a);
+                            }
+                            f.pc = op_pc;
+                            self.sleep_current_thread(5);
+                            return Ok(());
+                        }
+                        Err(e) => return Err(e),
                     }
-                    return Ok(());
                 }
                 break;
             }
@@ -975,11 +1007,24 @@ impl Vm {
 
         // Fallback: check declared interface/class native hook (e.g. InputConnection / OutputConnection / DirectGraphics)
         if let Some(native_fn) = self.natives.get(class_name, method_name, descriptor) {
-            let ret = native_fn(self, &args)?;
-            if let Some(v) = ret {
-                self.current_frame_mut()?.push(v);
+            match native_fn(self, &args) {
+                Ok(ret) => {
+                    if let Some(v) = ret {
+                        self.current_frame_mut()?.push(v);
+                    }
+                    return Ok(());
+                }
+                Err(VmError::YieldIo) => {
+                    let f = self.current_frame_mut()?;
+                    for &a in &args {
+                        f.push(a);
+                    }
+                    f.pc = op_pc;
+                    self.sleep_current_thread(5);
+                    return Ok(());
+                }
+                Err(e) => return Err(e),
             }
-            return Ok(());
         }
 
         // Default no-op for `java/lang/Object.<init>()V`
@@ -997,6 +1042,11 @@ impl Vm {
     fn throw_exception(&mut self, exc_id: ObjectId, throw_pc: usize) -> VmResult<()> {
         let exc_class = self.heap.get(exc_id)?.class_name();
         let saved_trace = self.stack_trace();
+        let trace_id = self.heap.alloc_string(saved_trace.clone());
+        if let Ok(inst) = self.heap.get_instance_mut(exc_id) {
+            inst.fields
+                .insert("stackTrace".into(), Value::Ref(Some(trace_id)));
+        }
         let mut current_pc = throw_pc;
 
         let tidx = self.current_thread_idx;
@@ -1020,6 +1070,13 @@ impl Vm {
             }
 
             if let Some(handler_pc) = matched_handler {
+                if self.debug_exceptions {
+                    let m = &frame.class.methods[frame.method_idx];
+                    let key = format!("{exc_class}@{}.{}{}#{current_pc}", frame.class.this_class, m.name, m.descriptor);
+                    if self.logged_exceptions.insert(key.clone()) {
+                        self.stdout.push(format!("[CaughtExc] {key} -> handler {handler_pc}\n{saved_trace}"));
+                    }
+                }
                 frame.stack.clear();
                 frame.push(Value::Ref(Some(exc_id)));
                 frame.pc = handler_pc;

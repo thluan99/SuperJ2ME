@@ -8,7 +8,7 @@ pub mod scheduler;
 pub mod value;
 
 use std::any::{Any, TypeId};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use superj2me_classfile::jar::JarArchive;
@@ -36,6 +36,8 @@ pub struct Vm {
     pub resources: HashMap<String, Vec<u8>>,
     pub manifest: Manifest,
     pub stdout: Vec<String>,
+    pub debug_exceptions: bool,
+    logged_exceptions: HashSet<String>,
     host_data: HashMap<TypeId, Box<dyn Any>>,
 }
 
@@ -61,6 +63,8 @@ impl Vm {
             resources: HashMap::new(),
             manifest: Manifest::default(),
             stdout: Vec::new(),
+            debug_exceptions: true,
+            logged_exceptions: HashSet::new(),
             host_data: HashMap::new(),
         }
     }
@@ -111,17 +115,53 @@ impl Vm {
         let mut steps = 0usize;
         let mut result = None;
         while self.threads[0].frames.len() > base_depth && steps < max_steps {
+            if self.threads[0].state != ThreadState::Runnable {
+                // Advance other threads so they can release any monitor or I/O that thread 0 is waiting on
+                self.poll_timers();
+                let mut progressed = false;
+                let n = self.threads.len();
+                for i in 1..n {
+                    if self.threads[i].state == ThreadState::Runnable && !self.threads[i].frames.is_empty() {
+                        self.current_thread_idx = i;
+                        for _ in 0..500 {
+                            match self.step_one()? {
+                                StepOutcome::Continue => {
+                                    steps += 1;
+                                    progressed = true;
+                                }
+                                StepOutcome::Yielded | StepOutcome::Finished(_) => {
+                                    steps += 1;
+                                    progressed = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                self.current_thread_idx = 0;
+                if self.threads[0].state != ThreadState::Runnable {
+                    if !progressed {
+                        std::thread::sleep(Duration::from_millis(1));
+                        steps += 500;
+                    }
+                    continue;
+                }
+            }
+
             match self.step_one()? {
                 StepOutcome::Continue => steps += 1,
-                StepOutcome::Yielded => break,
+                StepOutcome::Yielded => steps += 1,
                 StepOutcome::Finished(v) => {
                     result = v;
                     break;
                 }
             }
         }
-        // Restore thread 0 state if it returned cleanly to base_depth
-        if self.threads[0].frames.len() <= base_depth && self.threads[0].state == ThreadState::Finished {
+        // Clean up any leftover frames if max_steps was exceeded
+        if self.threads[0].frames.len() > base_depth {
+            self.threads[0].frames.truncate(base_depth);
+        }
+        if self.threads[0].state == ThreadState::Finished || self.threads[0].frames.len() <= base_depth {
             self.threads[0].state = saved_state;
         }
         self.current_thread_idx = saved_idx;

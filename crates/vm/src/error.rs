@@ -30,6 +30,7 @@ pub enum VmError {
         to: String,
     },
     UnsupportedOpcode(u8),
+    YieldIo,
     UncaughtException {
         class: String,
         message: Option<String>,
@@ -71,6 +72,7 @@ impl fmt::Display for VmError {
                 write!(f, "ClassCastException: {from} cannot be cast to {to}")
             }
             Self::UnsupportedOpcode(op) => write!(f, "unsupported opcode: 0x{op:02X}"),
+            Self::YieldIo => write!(f, "yield for async I/O"),
             Self::UncaughtException { class, message } => match message {
                 Some(m) => write!(f, "Uncaught {class}: {m}"),
                 None => write!(f, "Uncaught {class}"),

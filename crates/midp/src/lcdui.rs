@@ -513,7 +513,13 @@ pub fn register_lcdui(vm: &mut Vm) {
                 .get_resource(&path)
                 .ok_or_else(|| VmError::Internal(format!("IOException: image not found: {path}")))?
                 .to_vec();
-            let buf = ImageBuffer::from_encoded_bytes(&bytes).map_err(VmError::Internal)?;
+            let buf = match ImageBuffer::from_encoded_bytes(&bytes) {
+                Ok(b) => b,
+                Err(e) => {
+                    vm.stdout.push(format!("[Image.createImage({path})] decode error: {e}"));
+                    return Err(VmError::Internal(e));
+                }
+            };
             let id = vm.heap.alloc_native("javax/microedition/lcdui/Image", buf);
             Ok(Some(Value::Ref(Some(id))))
         },
@@ -534,7 +540,17 @@ pub fn register_lcdui(vm: &mut Vm) {
                 }
                 _ => return Err(VmError::TypeMismatch("expected byte[]")),
             };
-            let buf = ImageBuffer::from_encoded_bytes(&raw).map_err(VmError::Internal)?;
+            let buf = match ImageBuffer::from_encoded_bytes(&raw) {
+                Ok(b) => b,
+                Err(e) => {
+                    vm.stdout.push(format!(
+                        "[Image.createImage([BII)] decode error: {e} (len={}, head={:02X?})",
+                        raw.len(),
+                        &raw[..raw.len().min(8)]
+                    ));
+                    return Err(VmError::Internal(e));
+                }
+            };
             let id = vm.heap.alloc_native("javax/microedition/lcdui/Image", buf);
             Ok(Some(Value::Ref(Some(id))))
         },
@@ -550,7 +566,17 @@ pub fn register_lcdui(vm: &mut Vm) {
                 .get_native::<InputStreamPayload>(stream_id)
                 .map(|s| s.data[s.pos..].to_vec())
                 .ok_or_else(|| VmError::Internal("IOException: invalid image stream".into()))?;
-            let buf = ImageBuffer::from_encoded_bytes(&raw).map_err(VmError::Internal)?;
+            let buf = match ImageBuffer::from_encoded_bytes(&raw) {
+                Ok(b) => b,
+                Err(e) => {
+                    vm.stdout.push(format!(
+                        "[Image.createImage([BII)] decode error: {e} (len={}, head={:02X?})",
+                        raw.len(),
+                        &raw[..raw.len().min(8)]
+                    ));
+                    return Err(VmError::Internal(e));
+                }
+            };
             let id = vm.heap.alloc_native("javax/microedition/lcdui/Image", buf);
             Ok(Some(Value::Ref(Some(id))))
         },
@@ -954,7 +980,17 @@ pub fn register_lcdui(vm: &mut Vm) {
                 }
                 _ => return Err(VmError::TypeMismatch("expected byte[]")),
             };
-            let buf = ImageBuffer::from_encoded_bytes(&raw).map_err(VmError::Internal)?;
+            let buf = match ImageBuffer::from_encoded_bytes(&raw) {
+                Ok(b) => b,
+                Err(e) => {
+                    vm.stdout.push(format!(
+                        "[Image.createImage([BII)] decode error: {e} (len={}, head={:02X?})",
+                        raw.len(),
+                        &raw[..raw.len().min(8)]
+                    ));
+                    return Err(VmError::Internal(e));
+                }
+            };
             let id = vm.heap.alloc_native("javax/microedition/lcdui/Image", buf);
             Ok(Some(Value::Ref(Some(id))))
         },

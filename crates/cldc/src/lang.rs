@@ -1048,7 +1048,16 @@ pub fn register_lang(vm: &mut Vm) {
         n.register(cls, "printStackTrace", "()V", |vm, args| {
             let this = args[0].as_non_null_ref()?;
             let cname = vm.heap.get(this)?.class_name();
-            vm.stdout.push(format!("[Exception] {cname}"));
+            let trace = vm
+                .heap
+                .get_instance(this)?
+                .fields
+                .get("stackTrace")
+                .and_then(|v| v.as_ref().ok().flatten())
+                .and_then(|id| vm.heap.get_string(id).ok())
+                .map(str::to_string)
+                .unwrap_or_default();
+            vm.stdout.push(format!("[Exception] {cname}\n{trace}"));
             Ok(None)
         });
     }

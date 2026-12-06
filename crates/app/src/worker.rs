@@ -23,6 +23,12 @@ pub enum WorkerCmd {
     PointerPressed(i32, i32),
     PointerDragged(i32, i32),
     PointerReleased(i32, i32),
+    /// Release `(x, y)` and then immediately re-press `restore` (for multi-key touch hold).
+    PointerReleasedAndRestore {
+        x: i32,
+        y: i32,
+        restore: (i32, i32),
+    },
     SubmitTextBox {
         id: ObjectId,
         text: String,
@@ -91,6 +97,9 @@ fn worker_loop(
     let mut runner: Option<MidletRunner> = None;
     let mut speed_multiplier: usize = 1;
     let mut muted: bool = false;
+    let mut deferred_key_releases: Vec<i32> = Vec::new();
+    let mut deferred_pointer_releases: Vec<((i32, i32), Option<(i32, i32)>)> = Vec::new();
+    let mut deferred_pointer_presses: Vec<(i32, i32)> = Vec::new();
 
     loop {
         // When idle (no game running or paused), block waiting for commands so CPU stays at 0%.
@@ -112,6 +121,42 @@ fn worker_loop(
             pending.push(c);
         }
 
+        // Flush key/pointer releases deferred from the previous frame so quick taps always register for at least 1 full frame.
+        if !deferred_key_releases.is_empty() {
+            if let Some(r) = runner.as_mut() {
+                for k in deferred_key_releases.drain(..) {
+                    r.key_released(k);
+                }
+            } else {
+                deferred_key_releases.clear();
+            }
+        }
+        let mut next_deferred_presses: Vec<(i32, i32)> = Vec::new();
+        if !deferred_pointer_releases.is_empty() {
+            if let Some(r) = runner.as_mut() {
+                for ((px, py), restore) in deferred_pointer_releases.drain(..) {
+                    r.pointer_released(px, py);
+                    if let Some(rest) = restore {
+                        next_deferred_presses.push(rest);
+                    }
+                }
+            } else {
+                deferred_pointer_releases.clear();
+            }
+        }
+        if !deferred_pointer_presses.is_empty() {
+            if let Some(r) = runner.as_mut() {
+                for (rx, ry) in deferred_pointer_presses.drain(..) {
+                    r.pointer_pressed(rx, ry);
+                }
+            } else {
+                deferred_pointer_presses.clear();
+            }
+        }
+        deferred_pointer_presses.extend(next_deferred_presses);
+
+        let mut pressed_this_tick: Vec<i32> = Vec::new();
+        let mut pointer_pressed_this_tick: Vec<(i32, i32)> = Vec::new();
         for cmd in pending {
             match cmd {
                 WorkerCmd::Shutdown => return,
@@ -172,16 +217,20 @@ fn worker_loop(
                     }
                 }
                 WorkerCmd::KeyPressed(k) => {
+                    pressed_this_tick.push(k);
                     if let Some(r) = runner.as_mut() {
                         r.key_pressed(k);
                     }
                 }
                 WorkerCmd::KeyReleased(k) => {
-                    if let Some(r) = runner.as_mut() {
+                    if pressed_this_tick.contains(&k) {
+                        deferred_key_releases.push(k);
+                    } else if let Some(r) = runner.as_mut() {
                         r.key_released(k);
                     }
                 }
                 WorkerCmd::PointerPressed(x, y) => {
+                    pointer_pressed_this_tick.push((x, y));
                     if let Some(r) = runner.as_mut() {
                         r.pointer_pressed(x, y);
                     }
@@ -192,8 +241,28 @@ fn worker_loop(
                     }
                 }
                 WorkerCmd::PointerReleased(x, y) => {
-                    if let Some(r) = runner.as_mut() {
+                    // Cancel any pending restore for this coordinate if the user already released it
+                    let had_pending_restore = deferred_pointer_presses.contains(&(x, y));
+                    deferred_pointer_presses.retain(|&p| p != (x, y));
+                    for (_, rest) in &mut deferred_pointer_releases {
+                        if *rest == Some((x, y)) {
+                            *rest = None;
+                        }
+                    }
+                    if !had_pending_restore {
+                        if pointer_pressed_this_tick.contains(&(x, y)) {
+                            deferred_pointer_releases.push(((x, y), None));
+                        } else if let Some(r) = runner.as_mut() {
+                            r.pointer_released(x, y);
+                        }
+                    }
+                }
+                WorkerCmd::PointerReleasedAndRestore { x, y, restore } => {
+                    if pointer_pressed_this_tick.contains(&(x, y)) {
+                        deferred_pointer_releases.push(((x, y), Some(restore)));
+                    } else if let Some(r) = runner.as_mut() {
                         r.pointer_released(x, y);
+                        deferred_pointer_presses.push(restore);
                     }
                 }
                 WorkerCmd::SubmitTextBox { id, text, cmd_id } => {
